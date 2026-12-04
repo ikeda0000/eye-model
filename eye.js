@@ -23,6 +23,7 @@ const P = {
   follow: num('follow', 6), // 追従の速さ（大きいほど機敏）
   bundle: num('bundle', 1), // 繊維を帯にまとめる強さ（0 で一様）
   bands: num('bands', 2.3), // 帯の細かさ
+  upper: num('upper', 1.8), // 上半分だけまとめる力を強める量（0 で上下同じ）
   size: num('size', 0.55), // 眼球の直径（画面の短辺に対する比）
   spin: num('spin', 0.01), // 視線軸まわりの自転 [rad/s]
   // ライトと陰影
@@ -158,7 +159,9 @@ function buildFibers() {
       const U = (a) => nz(Math.cos(a) * BF, Math.sin(a) * BF, 30 + r * 0.25) +
         0.5 * nz(Math.cos(a) * BF * 2.1, Math.sin(a) * BF * 2.1, 50 + r * 0.4);
       const dU = (U(thc + 0.01) - U(thc - 0.01)) / 0.02;
-      const conv = -P.bundle * 0.065 * dU * sstep(0.06, 0.45, t) * r;
+      // 上半分（ry > 0）だけまとめる力を強め、帯の間の隙間を広げる
+      const upper = 1 + P.upper * sstep(-0.1, 0.7, ry);
+      const conv = -P.bundle * upper * 0.065 * dU * sstep(0.06, 0.45, t) * r;
       const tang = f * 0.25 * sstep(0.0, 0.22, t) + conv;
 
       // 外周のカール
