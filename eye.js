@@ -21,6 +21,8 @@ const P = {
   rim: num('rim', 0.7), // 裏を向いた繊維を消す強さ（0 で透けて見える）
   angle: num('angle', 35) * DEG, // カーソル追従の最大回転角
   follow: num('follow', 6), // 追従の速さ（大きいほど機敏）
+  bundle: num('bundle', 1), // 繊維を帯にまとめる強さ（0 で一様）
+  bands: num('bands', 2.3), // 帯の細かさ
   size: num('size', 0.55), // 眼球の直径（画面の短辺に対する比）
   spin: num('spin', 0.01), // 視線軸まわりの自転 [rad/s]
   // ライトと陰影
@@ -110,6 +112,7 @@ function buildFibers() {
   const TAU = Math.PI * 2, e = 0.012;
   const K = 2.0; // 展開平面の拡大率（ノイズの模様の細かさを決める）
   const R0 = P.pupil * K, LEN = (P.reach - P.pupil) * K;
+  const BF = P.bands; // 帯の数を決める（大きいほど細い帯が多くなる）
   const psi = (x, y) => nz(x * 2.1, y * 2.1, 5.5) + 0.45 * nz(x * 4.6, y * 4.6, 8.2);
 
   let made = 0, guard = 0;
@@ -145,23 +148,31 @@ function buildFibers() {
       const t = i / N;
       const r = Math.hypot(x, y), rx = x / r, ry = y / r;
 
-      // 接線方向の流れ（束を作る）
+      // 接線方向の流れ（ゆるい横流れ）
       const f = nz(x * 0.6, y * 0.6, 0.3) + 0.75 * nz(rx * 2.6, ry * 2.6, r * 0.55 + 11) +
         0.15 * nz(x * 2.3, y * 2.3, 2.9);
-      const tang = f * 0.4 * sstep(0.0, 0.22, t);
+      // 帯にまとめる流れ：角度方向のポテンシャル U の谷へ繊維を寄せる。
+      // 瞳孔の近くは連続した輪のまま、外へ行くほど谷に集まり、谷と谷の間が黒い隙間になる。
+      // U は半径でゆっくり変わるので、帯は外へ向かってうねり、捻れる
+      const thc = Math.atan2(y, x);
+      const U = (a) => nz(Math.cos(a) * BF, Math.sin(a) * BF, 30 + r * 0.25) +
+        0.5 * nz(Math.cos(a) * BF * 2.1, Math.sin(a) * BF * 2.1, 50 + r * 0.4);
+      const dU = (U(thc + 0.01) - U(thc - 0.01)) / 0.02;
+      const conv = -P.bundle * 0.065 * dU * sstep(0.06, 0.45, t) * r;
+      const tang = f * 0.25 * sstep(0.0, 0.22, t) + conv;
 
       // 外周のカール
-      const env2 = Math.pow(sstep(0.62, 1.0, t), 1.5);
+      const env2 = Math.pow(sstep(0.55, 1.0, t), 1.5);
       let cx = 0, cy = 0;
       if (env2 > 0.001) {
         cx = (psi(x, y + e) - psi(x, y - e)) / (2 * e);
         cy = -(psi(x + e, y) - psi(x - e, y)) / (2 * e);
       }
-      const k = 0.2 * env2;
+      const k = 0.3 * env2; // 毛先を布の裾のように巻き込ませる
 
       // 出発角度に紐づく横ずれ。隣り合う線が追い越し合い、布を折り返したような明るい縁ができる
       const off = sstep(0.04, 0.6, t) * (0.3 * nz(c0 * 3.1, s0 * 3.1, t * 0.4 + 40) +
-        0.1 * nz(c0 * 7.3, s0 * 7.3, t * 0.7 + 60)) * (0.6 + 0.6 * t);
+        0.17 * nz(c0 * 9, s0 * 9, t * 0.7 + 60)) * (0.6 + 0.6 * t);
       const co = Math.cos(off), so = Math.sin(off);
       const px = x * co - y * so, py = x * so + y * co;
 
