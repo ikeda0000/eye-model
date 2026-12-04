@@ -1,21 +1,26 @@
 import * as THREE from 'three';
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
 // ───────────────────────── パラメータ ─────────────────────────
-// URL クエリで上書き可（例: ?lines=20000&seed=7&opacity=0.08）
+// URL クエリで上書き可（例: eye.html?lines=20000&seed=7&lift=1.5&angle=45）
 const q = new URLSearchParams(location.search);
 const num = (k, d) => (q.has(k) ? Number(q.get(k)) : d);
+const DEG = Math.PI / 180;
 
 const P = {
   seed: num('seed', 3),
   lines: num('lines', 14000), // 繊維の本数
-  steps: num('steps', 120), // 1 本あたりの分割数
-  opacity: num('opacity', 0.042), // 1 本の明るさ（加算合成）
-  R0: 1.0, // 瞳孔の半径
-  length: 1.95, // 繊維の基準長（外径 ≒ R0 + length）
-  spin: num('spin', 0.015), // Z 軸まわりの自転 [rad/s]
+  steps: num('steps', 100), // 1 本あたりの分割数
+  opacity: num('opacity', 0.03), // 1 本の明るさ（加算合成）
+  pupil: num('pupil', 18) * DEG, // 瞳孔の角半径（極からの角度）
+  reach: num('reach', 130) * DEG, // 繊維が届く角度の基準（90° = 赤道 = 眼球の真横）
+  limit: num('limit', 140) * DEG, // これより後ろへは絶対に行かせない
   wave: num('wave', 1), // 煙のゆらぎの振れ幅（0 で静止）
   flow: num('flow', 1), // 煙が流れる速さ
+  lift: num('lift', 1), // 毛先が球面から浮く量
+  rim: num('rim', 0.7), // 裏を向いた繊維を消す強さ（0 で透けて見える）
+  angle: num('angle', 35) * DEG, // カーソル追従の最大回転角
+  follow: num('follow', 6), // 追従の速さ（大きいほど機敏）
+  spin: num('spin', 0.01), // 視線軸まわりの自転 [rad/s]
 };
 
 // ───────────────────────── 乱数 / ノイズ ─────────────────────────
@@ -80,33 +85,42 @@ const sstep = (a, b, x) => {
 };
 
 // ───────────────────────── 繊維の生成 ─────────────────────────
-// 瞳孔の縁から放射状に出た線を、ノイズの流れ場で外側へ流す。
-// 接線方向の流れが収束する場所で線が束になり、布のひだのような帯ができる。
-// 外周ではカールノイズを足して、煙のようにほつれた毛先を作る。
+// 眼球は半径 1、瞳孔は +Z 極。
+// 極を中心に球面を平らに開いた平面（平面上の半径 = 極からの角度 φ × K）の上で、
+// 瞳孔の縁から放射状に出た線をノイズの流れ場で外側へ流し、最後に球面へ巻き戻す。
+// 接線方向の流れが収束する場所で線が束になり、外周ではカールノイズで煙のようにほつれる。
 function buildFibers() {
   const N = P.steps, V = N + 1;
-  const pos = new Float32Array(P.lines * V * 3);
-  const alpha = new Float32Array(P.lines * V);
-  const prm = new Float32Array(P.lines * V * 2); // (t, 位相)
-  const idx = new Uint32Array(P.lines * N * 2);
+  // 本体の繊維に加えて、瞳孔の縁を一様に埋める短い繊維を足す。
+  // 本体は角度ごとに密度ムラがあるため、それだけだと縁が欠けて瞳孔が角ばって見える。
+  const TOTAL = P.lines + Math.round(P.lines * 0.3);
+  const pos = new Float32Array(TOTAL * V * 3);
+  const alpha = new Float32Array(TOTAL * V);
+  const prm = new Float32Array(TOTAL * V * 2); // (t, 位相)
+  const idx = new Uint32Array(TOTAL * N * 2);
   const TAU = Math.PI * 2, e = 0.012;
+  const K = 2.0; // 展開平面の拡大率（ノイズの模様の細かさを決める）
+  const R0 = P.pupil * K, LEN = (P.reach - P.pupil) * K;
   const psi = (x, y) => nz(x * 2.1, y * 2.1, 5.5) + 0.45 * nz(x * 4.6, y * 4.6, 8.2);
 
   let made = 0, guard = 0;
-  while (made < P.lines && guard++ < P.lines * 20) {
+  while (made < TOTAL && guard++ < TOTAL * 20) {
+    const isRim = made >= P.lines; // 縁を埋める短い繊維
     const th0 = rand() * TAU;
     const c0 = Math.cos(th0), s0 = Math.sin(th0);
 
-    // 角度ごとの密度ムラ（暗い切れ目）
+    // 角度ごとの密度ムラ（暗い切れ目）。縁の繊維には付けない
     const dens = 0.3 + 0.7 * sstep(-0.55, 0.25, nz(c0 * 1.7, s0 * 1.7, 7.1));
-    if (rand() > dens) continue;
+    if (rand() > dens && !isRim) continue;
 
-    // 角度ごとの長さムラ（外周のギザギザ）＋ 短い毛
-    let len = P.length * (0.9 + 0.13 * nz(c0 * 1.4, s0 * 1.4, 3.3) + 0.06 * nz(c0 * 4.5, s0 * 4.5, 1.7));
+    // 角度ごとの長さムラ（毛先のギザギザ）＋ 短い毛
+    let len = LEN * (0.9 + 0.13 * nz(c0 * 1.4, s0 * 1.4, 3.3) + 0.06 * nz(c0 * 4.5, s0 * 4.5, 1.7));
     if (rand() < 0.07) len *= 0.3 + 0.55 * rand();
+    if (isRim) len = LEN * (0.1 + 0.2 * rand());
     const ds = len / N;
 
-    const rStart = P.R0 + 0.012 * rand() + 0.01 * Math.sin(th0 * 170);
+    // 出発点は真円上に揃える（ここをばらつかせると瞳孔の縁がギザギザになる）
+    const rStart = R0 + 0.003 * rand();
     let x = rStart * c0, y = rStart * s0, dth = 0;
     const base = P.opacity * (0.35 + 0.65 * rand()) * (rand() < 0.04 ? 2.4 : 1);
     const phase = rand() * TAU;
@@ -130,18 +144,25 @@ function buildFibers() {
       }
       const k = 0.2 * env2;
 
-      // 奥行き：ゆるいうねり＋「横に流れた量」で帯を捻る
-      const z = sstep(0, 0.3, t) * (0.34 * nz(x * 0.75, y * 0.75, 20) + 0.55 * dth * r) +
-        0.22 * env2 * nz(x * 2.1, y * 2.1, 9.4);
-
       // 出発角度に紐づく横ずれ。隣り合う線が追い越し合い、布を折り返したような明るい縁ができる
       const off = sstep(0.04, 0.6, t) * (0.3 * nz(c0 * 3.1, s0 * 3.1, t * 0.4 + 40) +
         0.1 * nz(c0 * 7.3, s0 * 7.3, t * 0.7 + 60)) * (0.6 + 0.6 * t);
       const co = Math.cos(off), so = Math.sin(off);
+      const px = x * co - y * so, py = x * so + y * co;
 
+      // 球面からの浮き沈み：ゆるいうねり＋「横に流れた量」で帯を捻る
+      const h = 0.1 * (sstep(0, 0.3, t) * (0.34 * nz(x * 0.75, y * 0.75, 20) + 0.55 * dth * r) +
+        0.22 * env2 * nz(x * 2.1, y * 2.1, 9.4) + 0.8 * off * r);
+
+      // 平面 → 球面（後ろ側へは回り込ませない）
+      const phi = Math.min(Math.hypot(px, py) / K, P.limit);
+      const th = Math.atan2(py, px);
+      const rad = 1 + h, sp = Math.sin(phi);
       const v = (o + i) * 3;
-      pos[v] = x * co - y * so; pos[v + 1] = x * so + y * co; pos[v + 2] = z + 0.8 * off * r;
-      alpha[o + i] = base * sstep(0, 0.02, t) * (1 - sstep(0.86, 1, t)) * (1 - 0.3 * t);
+      pos[v] = rad * sp * Math.cos(th); pos[v + 1] = rad * sp * Math.sin(th); pos[v + 2] = rad * Math.cos(phi);
+      alpha[o + i] = isRim
+        ? base * sstep(0, 0.06, t) * Math.pow(1 - t, 1.5)
+        : base * sstep(0, 0.02, t) * (1 - sstep(0.8, 1, t)) * (1 - 0.3 * t);
       prm[(o + i) * 2] = t; prm[(o + i) * 2 + 1] = phase;
       if (i < N) { const s = (made * N + i) * 2; idx[s] = o + i; idx[s + 1] = o + i + 1; }
 
@@ -159,7 +180,7 @@ function buildFibers() {
   g.setAttribute('aPrm', new THREE.BufferAttribute(prm, 2));
   g.setIndex(new THREE.BufferAttribute(idx, 1));
   g.setDrawRange(0, made * N * 2);
-  g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 4);
+  g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 2);
   return g;
 }
 
@@ -178,12 +199,14 @@ const material = new THREE.ShaderMaterial({
     uTime: { value: 0 },
     uWave: { value: P.wave },
     uFlow: { value: P.flow },
+    uLift: { value: P.lift },
+    uRim: { value: P.rim },
     uGain: { value: 1 }, // 線は常に 1px なので、表示サイズに比例して明るさを補う（fit で更新）
   },
   vertexShader: /* glsl */ `
     attribute float aAlpha;
     attribute vec2 aPrm;
-    uniform float uTime, uWave, uFlow;
+    uniform float uTime, uWave, uFlow, uLift, uRim;
     varying float vAlpha;
 
     // 3D simplex noise (Ian McEwan / Ashima Arts, MIT)
@@ -235,26 +258,42 @@ const material = new THREE.ShaderMaterial({
     void main() {
       vec3 p = position;
       float t = aPrm.x;
-      float r = length(p.xy);
-      vec2 rhat = p.xy / max(r, 1e-4);
+
+      // 球面上の局所フレーム：n = 法線、e = 瞳孔から遠ざかる向き、b = 横向き
+      vec3 n = normalize(p);
+      float sinPhi = max(length(n.xy), 1e-4);
+      vec2 dir = n.xy / sinPhi;                    // 瞳孔まわりの方位（cosθ, sinθ）
+      float phi = atan(sinPhi, n.z);               // 瞳孔からの角度
+      vec3 e = vec3(dir * n.z, -sinPhi);
+      vec3 b = vec3(-dir.y, dir.x, 0.0);
 
       // 乱流の模様を瞳孔から外側へ流す（煙が立ちのぼる向き）。
+      // 「方位 × (角度 − 時間)」の座標で引くので、いつまで流しても模様が細かく崩れない。
       // 位置ベースなので隣り合う繊維は一緒に動き、面としてたなびく。
       float tm = uTime * uFlow;
-      vec3 q = vec3(p.xy - rhat * tm * 0.22, p.z + tm * 0.07);
-      vec3 d = nvec(q * 0.75) * 0.20          // 大きなうねり
-             + nvec(q * 1.9 + 7.0) * 0.075;   // 細かい渦
-      // 根元（瞳孔の縁）は固定し、外へ行くほど大きく流される
+      vec3 q = vec3(dir * (0.55 + 0.75 * phi), phi * 1.5 - tm * 0.2);
+      vec3 qs = q + vec3(0.0, 0.0, 0.0) + vec3(tm * 0.021, -tm * 0.017, 0.0); // 模様そのものもゆっくり変える
+      vec3 d = nvec(qs * 1.25) * 0.085          // 大きなうねり
+             + nvec(qs * 3.1 + 7.0) * 0.03;     // 細かい渦
+
+      // 根元（瞳孔の縁）は固定し、毛先ほど大きく流される
       float w = pow(t, 1.35) * uWave;
-      p.xy += d.xy * w;
-      p.z += d.z * w * 1.5;
+      p += (e * d.x + b * d.y) * w;
+      // 球面から外へ浮かせる（内側へは潜らせない）
+      p += n * w * uLift * (0.03 + 1.6 * sqrt(d.z * d.z + 0.0004));
       // 外向きにゆっくり伸び縮みさせて、たなびきを出す
-      p.xy += rhat * w * 0.10 * snoise(vec3(q.xy * 0.6, tm * 0.12 + 5.0));
+      p += e * w * 0.05 * snoise(vec3(q.xy * 0.8, q.z * 0.6 + 5.0));
 
       // 濃淡のムラを外へ流し、毛先ほど消えたり現れたりさせる
-      float puff = 0.5 + 0.5 * snoise(vec3((p.xy - rhat * tm * 0.3) * 1.3, tm * 0.1 + aPrm.y * 0.02));
+      float puff = 0.5 + 0.5 * snoise(vec3(dir * (0.9 + 1.2 * phi), phi * 2.2 - tm * 0.3 + aPrm.y * 0.02));
       vAlpha = aAlpha * mix(1.0, 0.25 + 1.1 * puff, smoothstep(0.1, 0.9, t) * min(uWave, 1.0));
-      gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+
+      // 眼球が横を向いたとき、裏側へ回った繊維は透かさずに消す
+      vec4 mv = modelViewMatrix * vec4(p, 1.0);
+      float facing = dot(normalize(normalMatrix * n), normalize(-mv.xyz));
+      vAlpha *= mix(1.0, smoothstep(-0.12, 0.3, facing), uRim);
+
+      gl_Position = projectionMatrix * mv;
     }`,
   fragmentShader: /* glsl */ `
     uniform float uGain;
@@ -266,38 +305,50 @@ const material = new THREE.ShaderMaterial({
   blending: THREE.AdditiveBlending,
 });
 
-const iris = new THREE.LineSegments(buildFibers(), material);
-scene.add(iris);
+// eye = 視線の向き（カーソル追従）、fibers = 視線軸まわりのゆっくりした自転
+const eye = new THREE.Group();
+const fibers = new THREE.LineSegments(buildFibers(), material);
+eye.add(fibers);
+scene.add(eye);
 
-const controls = new OrbitControls(camera, renderer.domElement);
-controls.enableDamping = true;
-controls.enablePan = false;
-controls.minDistance = 3;
-controls.maxDistance = 40;
+// ───────────────────────── カーソル追従 ─────────────────────────
+const target = new THREE.Quaternion(); // 既定は正面
+const euler = new THREE.Euler(0, 0, 0, 'YXZ');
+function lookAtPointer(ev) {
+  const nx = THREE.MathUtils.clamp((ev.clientX / window.innerWidth) * 2 - 1, -1, 1);
+  const ny = THREE.MathUtils.clamp(1 - (ev.clientY / window.innerHeight) * 2, -1, 1);
+  euler.set(-ny * P.angle, nx * P.angle, 0);
+  target.setFromEuler(euler);
+}
+const lookFront = () => target.identity();
+window.addEventListener('pointermove', lookAtPointer);
+window.addEventListener('pointerdown', lookAtPointer);
+document.documentElement.addEventListener('pointerleave', lookFront);
+window.addEventListener('pointercancel', lookFront);
+window.addEventListener('pointerup', (ev) => { if (ev.pointerType !== 'mouse') lookFront(); });
+window.addEventListener('blur', lookFront);
 
-function fit(resetCamera) {
+// ───────────────────────── レイアウト ─────────────────────────
+function fit() {
   const w = window.innerWidth, h = window.innerHeight;
   renderer.setSize(w, h);
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
+  // 眼球の直径が短辺の 55% 前後に収まる距離
+  const half = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * Math.min(1, camera.aspect);
+  camera.position.set(0, 0, 1 / half / 0.55);
   material.uniforms.uGain.value = (Math.min(w, h) * dpr) / 800;
-  if (resetCamera) {
-    // 外径（≒3.0）が短辺の 85% 前後に収まる距離
-    const half = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * Math.min(1, camera.aspect);
-    camera.position.set(0, 0, 3.0 / half / 0.85);
-    controls.update();
-  }
 }
-fit(true);
-window.addEventListener('resize', () => fit(false));
+fit();
+window.addEventListener('resize', fit);
 
 document.getElementById('status').style.opacity = 0;
 
 const clock = new THREE.Clock();
 renderer.setAnimationLoop(() => {
-  const dt = clock.getDelta();
+  const dt = Math.min(clock.getDelta(), 0.1);
   material.uniforms.uTime.value += dt;
-  iris.rotation.z += dt * P.spin;
-  controls.update();
+  fibers.rotation.z += dt * P.spin;
+  eye.quaternion.slerp(target, 1 - Math.exp(-dt * P.follow));
   renderer.render(scene, camera);
 });
