@@ -11,7 +11,8 @@ const P = {
   lines: num('lines', 14000), // 繊維の本数
   steps: num('steps', 100), // 1 本あたりの分割数
   opacity: num('opacity', 0.03), // 1 本の明るさ（加算合成）
-  pupil: num('pupil', 18) * DEG, // 瞳孔の角半径（極からの角度）
+  pupil: num('pupil', 22) * DEG, // 瞳孔の角半径（極からの角度）
+  teeth: num('teeth', 0.025), // 瞳孔の縁の歯の高さ（瞳孔半径に対する比。0 で真円）
   reach: num('reach', 130) * DEG, // 繊維が届く角度の基準（90° = 赤道 = 眼球の真横）
   limit: num('limit', 140) * DEG, // これより後ろへは絶対に行かせない
   wave: num('wave', 1), // 煙のゆらぎの振れ幅（0 で静止）
@@ -20,7 +21,15 @@ const P = {
   rim: num('rim', 0.7), // 裏を向いた繊維を消す強さ（0 で透けて見える）
   angle: num('angle', 35) * DEG, // カーソル追従の最大回転角
   follow: num('follow', 6), // 追従の速さ（大きいほど機敏）
+  size: num('size', 0.55), // 眼球の直径（画面の短辺に対する比）
   spin: num('spin', 0.01), // 視線軸まわりの自転 [rad/s]
+  // ライトと陰影
+  ambient: num('ambient', 0.45), // ライトが当たらない側の明るさ（0〜1）
+  sheen: num('sheen', 0.35), // 繊維のつや（髪の照り）の強さ
+  exposure: num('exposure', 1.5), // 全体の明るさ
+  shadow: num('shadow', 0.7), // 重なりの陰の濃さ（0 で陰なし）
+  sdepth: num('sdepth', 0.06), // どれだけ下に潜ると完全に陰になるか（眼球の半径 = 1）
+  soff: num('soff', 2.5), // 陰をライトと反対側へずらす量 [半解像度の px]
 };
 
 // ───────────────────────── 乱数 / ノイズ ─────────────────────────
@@ -116,13 +125,19 @@ function buildFibers() {
     // 角度ごとの長さムラ（毛先のギザギザ）＋ 短い毛
     let len = LEN * (0.9 + 0.13 * nz(c0 * 1.4, s0 * 1.4, 3.3) + 0.06 * nz(c0 * 4.5, s0 * 4.5, 1.7));
     if (rand() < 0.07) len *= 0.3 + 0.55 * rand();
-    if (isRim) len = LEN * (0.1 + 0.2 * rand());
+    if (isRim) len = LEN * (0.03 + 0.09 * rand());
     const ds = len / N;
 
-    // 出発点は真円上に揃える（ここをばらつかせると瞳孔の縁がギザギザになる）
-    const rStart = R0 + 0.003 * rand();
+    // 出発点は真円の上に揃え、そこから瞳孔の内側へ細い歯を突き出す（櫛のような縁取り）。
+    // 歯は 170 本・高さは瞳孔半径の数%で、ノイズで 1 本ずつ高さを変える。
+    // 歯の高さを大きくしたり本数を減らしたりすると、縁が多角形に見えるので注意。
+    const tooth = Math.pow(Math.abs(Math.cos(th0 * 85)), 6) *
+      (0.45 + 0.55 * sstep(-0.6, 0.6, nz(c0 * 9, s0 * 9, 4.2)));
+    const rStart = R0 * (1 - P.teeth * tooth) + 0.003 * rand();
     let x = rStart * c0, y = rStart * s0, dth = 0;
-    const base = P.opacity * (0.35 + 0.65 * rand()) * (rand() < 0.04 ? 2.4 : 1);
+    let base = P.opacity * (0.35 + 0.65 * rand()) * (rand() < 0.04 ? 2.4 : 1);
+    // 縁の短い毛は角度ごとに細かく明暗を付け、光の輪ではなく櫛で梳いた筋に見せる
+    if (isRim) base *= 0.9 * (0.3 + 1.0 * sstep(-0.3, 0.5, nz(c0 * 25, s0 * 25, 13)));
     const phase = rand() * TAU;
     const o = made * V;
 
@@ -161,8 +176,9 @@ function buildFibers() {
       const v = (o + i) * 3;
       pos[v] = rad * sp * Math.cos(th); pos[v + 1] = rad * sp * Math.sin(th); pos[v + 2] = rad * Math.cos(phi);
       alpha[o + i] = isRim
-        ? base * sstep(0, 0.06, t) * Math.pow(1 - t, 1.5)
-        : base * sstep(0, 0.02, t) * (1 - sstep(0.8, 1, t)) * (1 - 0.3 * t);
+        ? base * sstep(0, 0.015, t) * Math.pow(1 - t, 1.5)
+        // 根元は全ての繊維が集まって白飛びしやすいので、少し暗くして 1 本ずつの線を見せる
+        : base * sstep(0, 0.02, t) * (0.75 + 0.25 * sstep(0, 0.3, t)) * (1 - sstep(0.8, 1, t)) * (1 - 0.3 * t);
       prm[(o + i) * 2] = t; prm[(o + i) * 2 + 1] = phase;
       if (i < N) { const s = (made * N + i) * 2; idx[s] = o + i; idx[s + 1] = o + i + 1; }
 
@@ -194,20 +210,35 @@ document.body.appendChild(renderer.domElement);
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 100);
 
-const material = new THREE.ShaderMaterial({
-  uniforms: {
-    uTime: { value: 0 },
-    uWave: { value: P.wave },
-    uFlow: { value: P.flow },
-    uLift: { value: P.lift },
-    uRim: { value: P.rim },
-    uGain: { value: 1 }, // 線は常に 1px なので、表示サイズに比例して明るさを補う（fit で更新）
-  },
-  vertexShader: /* glsl */ `
+// ───────────────────────── シェーダ ─────────────────────────
+// 2 回に分けて描く。
+//  1. 前面パス: 画素ごとに「いちばん手前にある繊維の奥行き」を半解像度のバッファへ書く（MAX 合成）
+//  2. 本番パス: 各繊維を、ライトの当たり方と「手前の繊維からどれだけ奥にいるか」で陰影を付けて描く
+// 頂点の動き（煙のゆらぎ）は両パスで同じでないと影がずれるので、共通部分として 1 か所に書く。
+const uniforms = {
+  uTime: { value: 0 },
+  uWave: { value: P.wave },
+  uFlow: { value: P.flow },
+  uLift: { value: P.lift },
+  uRim: { value: P.rim },
+  uOpacity: { value: P.opacity },
+  uCamDist: { value: 7 }, // 奥行きを半精度バッファに収めるためのオフセット（fit で更新）
+  uGain: { value: 1 }, // 線は常に 1px なので、表示サイズに比例して明るさを補う（fit で更新）
+  uLightDir: { value: new THREE.Vector3(-0.55, 0.65, 0.55).normalize() }, // 左上手前（画面に固定）
+  uAmbient: { value: P.ambient },
+  uSheen: { value: P.sheen },
+  uExposure: { value: P.exposure },
+  uFront: { value: null }, // 前面パスの結果
+  uTexel: { value: new THREE.Vector2(1, 1) },
+  uShadow: { value: P.shadow },
+  uShadowDepth: { value: P.sdepth },
+  uShadowOffset: { value: P.soff },
+};
+
+const VERT_COMMON = /* glsl */ `
     attribute float aAlpha;
     attribute vec2 aPrm;
-    uniform float uTime, uWave, uFlow, uLift, uRim;
-    varying float vAlpha;
+    uniform float uTime, uWave, uFlow, uLift, uRim, uCamDist;
 
     // 3D simplex noise (Ian McEwan / Ashima Arts, MIT)
     vec4 permute(vec4 x) { return mod(((x * 34.0) + 1.0) * x, 289.0); }
@@ -255,16 +286,18 @@ const material = new THREE.ShaderMaterial({
       return vec3(snoise(q), snoise(q + vec3(31.4, -17.2, 9.7)), snoise(q + vec3(-11.3, 23.9, -40.1)));
     }
 
-    void main() {
-      vec3 p = position;
+        // 繊維 1 点ぶんの変形。p = 変形後の位置、n = 球面の法線、e = 瞳孔から遠ざかる向き
+    // 戻り値は、その点の不透明度
+    float displace(out vec3 p, out vec3 n, out vec3 e, out vec4 mv) {
+      p = position;
       float t = aPrm.x;
 
       // 球面上の局所フレーム：n = 法線、e = 瞳孔から遠ざかる向き、b = 横向き
-      vec3 n = normalize(p);
+      n = normalize(p);
       float sinPhi = max(length(n.xy), 1e-4);
       vec2 dir = n.xy / sinPhi;                    // 瞳孔まわりの方位（cosθ, sinθ）
       float phi = atan(sinPhi, n.z);               // 瞳孔からの角度
-      vec3 e = vec3(dir * n.z, -sinPhi);
+      e = vec3(dir * n.z, -sinPhi);
       vec3 b = vec3(-dir.y, dir.x, 0.0);
 
       // 乱流の模様を瞳孔から外側へ流す（煙が立ちのぼる向き）。
@@ -272,7 +305,7 @@ const material = new THREE.ShaderMaterial({
       // 位置ベースなので隣り合う繊維は一緒に動き、面としてたなびく。
       float tm = uTime * uFlow;
       vec3 q = vec3(dir * (0.55 + 0.75 * phi), phi * 1.5 - tm * 0.2);
-      vec3 qs = q + vec3(0.0, 0.0, 0.0) + vec3(tm * 0.021, -tm * 0.017, 0.0); // 模様そのものもゆっくり変える
+      vec3 qs = q + vec3(tm * 0.021, -tm * 0.017, 0.0); // 模様そのものもゆっくり変える
       vec3 d = nvec(qs * 1.25) * 0.085          // 大きなうねり
              + nvec(qs * 3.1 + 7.0) * 0.03;     // 細かい渦
 
@@ -286,24 +319,158 @@ const material = new THREE.ShaderMaterial({
 
       // 濃淡のムラを外へ流し、毛先ほど消えたり現れたりさせる
       float puff = 0.5 + 0.5 * snoise(vec3(dir * (0.9 + 1.2 * phi), phi * 2.2 - tm * 0.3 + aPrm.y * 0.02));
-      vAlpha = aAlpha * mix(1.0, 0.25 + 1.1 * puff, smoothstep(0.1, 0.9, t) * min(uWave, 1.0));
+      float a = aAlpha * mix(1.0, 0.25 + 1.1 * puff, smoothstep(0.1, 0.9, t) * min(uWave, 1.0));
 
       // 眼球が横を向いたとき、裏側へ回った繊維は透かさずに消す
-      vec4 mv = modelViewMatrix * vec4(p, 1.0);
+      mv = modelViewMatrix * vec4(p, 1.0);
       float facing = dot(normalize(normalMatrix * n), normalize(-mv.xyz));
-      vAlpha *= mix(1.0, smoothstep(-0.12, 0.3, facing), uRim);
+      a *= mix(1.0, smoothstep(-0.12, 0.3, facing), uRim);
+
+      // 眼球（見えない球）の陰に入った繊維は描かない。瞳孔の穴から裏側の繊維が透けるのを防ぐ。
+      // カメラからこの点へ向かう視線が、手前で球にぶつかるかどうかを調べる
+      vec3 c = (modelViewMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+      float dist = length(mv.xyz);
+      vec3 ray = mv.xyz / dist;
+      float tca = dot(c, ray);
+      float d2 = dot(c, c) - tca * tca;
+      const float RS = 0.97; // 根元が球面上にあるので、少し小さい球で判定する
+      if (d2 < RS * RS) {
+        float hit = tca - sqrt(RS * RS - d2);
+        a *= 1.0 - smoothstep(0.0, 0.08, dist - hit);
+      }
+      return a;
+    }
+    // 奥行き（手前ほど大きい）。半精度でも差が拾えるよう 2 前後の値にする
+    float depthOf(vec4 mv) { return mv.z + uCamDist + 2.0; }
+`;
+
+// 1. 前面パス：いちばん手前の繊維の奥行きだけを残す
+const frontMaterial = new THREE.ShaderMaterial({
+  uniforms,
+  vertexShader: VERT_COMMON + /* glsl */ `
+    varying float vAlpha, vDepth;
+    void main() {
+      vec3 p, n, e; vec4 mv;
+      vAlpha = displace(p, n, e, mv);
+      vDepth = depthOf(mv);
+      gl_Position = projectionMatrix * mv;
+    }`,
+  fragmentShader: /* glsl */ `
+    uniform float uOpacity;
+    varying float vAlpha, vDepth;
+    void main() {
+      // ほとんど見えない毛先や裏側の繊維は、影を落とさない
+      if (vAlpha < uOpacity * 0.15) discard;
+      gl_FragColor = vec4(vDepth, 1.0, 0.0, 1.0); // r = 奥行き、g = 繊維がある（1）
+    }`,
+  depthTest: false,
+  depthWrite: false,
+  blending: THREE.CustomBlending,
+  blendEquation: THREE.MaxEquation,
+  blendSrc: THREE.OneFactor,
+  blendDst: THREE.OneFactor,
+});
+
+// 2. 本番パス：ライト＋重なりの陰影
+const material = new THREE.ShaderMaterial({
+  uniforms,
+  vertexShader: VERT_COMMON + /* glsl */ `
+    uniform vec3 uLightDir;
+    uniform float uAmbient, uSheen;
+    varying float vAlpha, vDepth, vLit;
+    void main() {
+      vec3 p, n, e; vec4 mv;
+      vAlpha = displace(p, n, e, mv);
+      vDepth = depthOf(mv);
+
+      // 拡散光：球の法線とライトの向き。少し回り込ませて、暗部が真っ黒にならないようにする
+      vec3 nv = normalize(normalMatrix * normalize(p));
+      float dif = clamp((dot(nv, uLightDir) + 0.3) / 1.3, 0.0, 1.0);
+      // 繊維のつや（髪の毛の照り）：繊維の向きとハーフベクトルが直交するところが光る
+      vec3 tv = normalize(normalMatrix * e);
+      vec3 hv = normalize(uLightDir + normalize(-mv.xyz));
+      float th = dot(tv, hv);
+      float spec = pow(sqrt(max(1.0 - th * th, 0.0)), 60.0) * uSheen * dif;
+      vLit = uAmbient + (1.0 - uAmbient) * dif + spec;
 
       gl_Position = projectionMatrix * mv;
     }`,
   fragmentShader: /* glsl */ `
-    uniform float uGain;
-    varying float vAlpha;
-    void main() { gl_FragColor = vec4(vec3(1.0), vAlpha * uGain); }`,
+    uniform float uGain, uExposure, uShadow, uShadowDepth, uShadowOffset;
+    uniform vec3 uLightDir;
+    uniform sampler2D uFront;
+    uniform vec2 uTexel;
+    varying float vAlpha, vDepth, vLit;
+
+    void main() {
+      // 自分より手前（ライト寄りに少しずらした位置）に、どれだけ高く繊維が重なっているか
+      vec2 uv = gl_FragCoord.xy * uTexel * 0.5 + normalize(uLightDir.xy) * uShadowOffset * uTexel;
+      // 前面マップはガウスぼかし済み（r = 手前の奥行き、g = 周囲で繊維がある割合）
+      vec2 fm = texture2D(uFront, uv).rg;
+      float front = fm.g > 0.02 ? fm.r : 0.0;
+      // 手前の繊維の下に潜っているほど暗くする（いちばん上の繊維は明るいまま＝重なりが少し光る）。
+      // わずかな高低差まで陰にすると全体が暗くなるので、はっきり潜った繊維だけを対象にする
+      float occ = smoothstep(uShadowDepth * 0.2, uShadowDepth, front - vDepth);
+      float shade = vLit * (1.0 - uShadow * occ) * uExposure;
+      gl_FragColor = vec4(vec3(shade), vAlpha * uGain);
+    }`,
   transparent: true,
   depthTest: false,
   depthWrite: false,
   blending: THREE.AdditiveBlending,
 });
+
+// 前面パスの描き先（半解像度・半精度浮動小数）
+const frontRT = new THREE.WebGLRenderTarget(1, 1, {
+  type: THREE.HalfFloatType,
+  format: THREE.RGBAFormat,
+  minFilter: THREE.LinearFilter,
+  magFilter: THREE.LinearFilter,
+  depthBuffer: false,
+});
+const blurRT = frontRT.clone();
+uniforms.uFront.value = frontRT.texture;
+
+// 前面マップのガウスぼかし（横→縦の 2 回）。陰の境目を滑らかにし、半解像度のブロックを消す。
+// 繊維の無い画素は重み 0 にして、手前の高さが薄まらないようにする（g にカバー率を持ち回る）
+const blurMaterial = new THREE.ShaderMaterial({
+  uniforms: { tSrc: { value: null }, uStep: { value: new THREE.Vector2() } },
+  vertexShader: /* glsl */ `
+    varying vec2 vUv;
+    void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D tSrc;
+    uniform vec2 uStep;
+    varying vec2 vUv;
+    void main() {
+      float sumD = 0.0, sumC = 0.0, sumW = 0.0;
+      for (int i = -6; i <= 6; i++) {
+        float w = exp(-float(i * i) / 18.0);
+        vec2 s = texture2D(tSrc, vUv + uStep * float(i)).rg;
+        sumD += s.r * s.g * w; sumC += s.g * w; sumW += w;
+      }
+      gl_FragColor = vec4(sumC > 1e-4 ? sumD / sumC : 0.0, sumC / sumW, 0.0, 1.0);
+    }`,
+  depthTest: false,
+  depthWrite: false,
+  blending: THREE.NoBlending,
+});
+const blurScene = new THREE.Scene();
+const blurCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const blurQuad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), blurMaterial);
+blurQuad.frustumCulled = false;
+blurScene.add(blurQuad);
+function blurFront() {
+  const tx = uniforms.uTexel.value;
+  blurMaterial.uniforms.tSrc.value = frontRT.texture;
+  blurMaterial.uniforms.uStep.value.set(tx.x * 1.5, 0);
+  renderer.setRenderTarget(blurRT);
+  renderer.render(blurScene, blurCamera);
+  blurMaterial.uniforms.tSrc.value = blurRT.texture;
+  blurMaterial.uniforms.uStep.value.set(0, tx.y * 1.5);
+  renderer.setRenderTarget(frontRT);
+  renderer.render(blurScene, blurCamera);
+}
 
 // eye = 視線の向き（カーソル追従）、fibers = 視線軸まわりのゆっくりした自転
 const eye = new THREE.Group();
@@ -334,10 +501,17 @@ function fit() {
   renderer.setSize(w, h);
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
-  // 眼球の直径が短辺の 55% 前後に収まる距離
+  // 眼球の直径が短辺の P.size（既定 55%）前後に収まる距離
   const half = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * Math.min(1, camera.aspect);
-  camera.position.set(0, 0, 1 / half / 0.55);
-  material.uniforms.uGain.value = (Math.min(w, h) * dpr) / 800;
+  camera.position.set(0, 0, 1 / half / P.size);
+  // 眼球を大きく表示するほど線の間隔が開いて暗くなるので、表示サイズに比例して明るさを補う
+  uniforms.uGain.value = ((Math.min(w, h) * dpr) / 800) * (P.size / 0.55);
+  uniforms.uCamDist.value = camera.position.z;
+  // 前面パスは半解像度で描く（1px の線が 2px 幅になり、陰が途切れにくい）
+  const bw = Math.max(1, Math.round((w * dpr) / 2)), bh = Math.max(1, Math.round((h * dpr) / 2));
+  frontRT.setSize(bw, bh);
+  blurRT.setSize(bw, bh);
+  uniforms.uTexel.value.set(1 / bw, 1 / bh);
 }
 fit();
 window.addEventListener('resize', fit);
@@ -350,5 +524,16 @@ renderer.setAnimationLoop(() => {
   material.uniforms.uTime.value += dt;
   fibers.rotation.z += dt * P.spin;
   eye.quaternion.slerp(target, 1 - Math.exp(-dt * P.follow));
+
+  // 1. 前面パス（0 で消してから、手前の奥行きを MAX で重ねる）
+  scene.overrideMaterial = frontMaterial;
+  renderer.setRenderTarget(frontRT);
+  renderer.setClearColor(0x000000, 0);
+  renderer.render(scene, camera);
+  blurFront();
+  // 2. 本番パス
+  scene.overrideMaterial = null;
+  renderer.setRenderTarget(null);
+  renderer.setClearColor(0x000000, 1);
   renderer.render(scene, camera);
 });
